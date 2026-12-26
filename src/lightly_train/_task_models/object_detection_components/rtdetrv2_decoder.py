@@ -345,7 +345,8 @@ class TransformerDecoder(nn.Module):
     ):
         dec_out_bboxes = []
         dec_out_logits = []
-        ref_points_detach = F.sigmoid(ref_points_unact)
+        ref_points = F.sigmoid(ref_points_unact)
+        ref_points_detach = ref_points
 
         output = target
         for i, layer in enumerate(self.layers):
@@ -377,25 +378,26 @@ class TransformerDecoder(nn.Module):
                     bbox_delta_fp32 + inverse_sigmoid(ref_points_detach_fp32)
                 )
 
-            ref_points = inter_ref_bbox_fp32.to(dtype=output.dtype)
-
             if self.training:
                 dec_out_logits.append(score_head[i](output))
                 if i == 0:
                     dec_out_bboxes.append(inter_ref_bbox_fp32)
                 else:
+                    # Use the previous layer's live reference so this loss also
+                    # supervises that layer without applying the current delta twice.
                     with _torch_helpers.autocast_disabled(output.device.type):
                         dec_out_bboxes.append(
                             F.sigmoid(
-                                bbox_delta_fp32 + inverse_sigmoid(inter_ref_bbox_fp32)
+                                bbox_delta_fp32 + inverse_sigmoid(ref_points.float())
                             )
                         )  # use FP32 for training
 
             elif i == self.eval_idx:
                 dec_out_logits.append(score_head[i](output))
-                dec_out_bboxes.append(ref_points)  # use FP16 for evaluation
+                dec_out_bboxes.append(inter_ref_bbox_fp32.to(dtype=output.dtype))
                 break
 
+            ref_points = inter_ref_bbox_fp32.to(dtype=output.dtype)
             ref_points_detach = ref_points.detach()
 
         return torch.stack(dec_out_bboxes), torch.stack(dec_out_logits)
